@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Canvas Tanques Retro</title>
+    <style>
+        body { margin: 0; background: black; overflow: hidden; }
+        canvas { display: block; }
+    </style>
+}</head>
+<body>
+
+<canvas id="miCanvas"></canvas>
+
+<script>
+// Juego retro de tanques: líneas blancas sobre fondo negro.
+// Controles:
+// - Izq/Dcha: mover tanque durante tu turno
+// - Arriba/Abajo: ajustar ángulo del cañón
+// - Mantén Espacio para cargar; suelta para disparar
+const canvas = document.getElementById('miCanvas');
+const ctx = canvas.getContext('2d');
+
+let W, H;
+function resize(){
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    W = canvas.width;
+    H = canvas.height;
+    groundY = H - 60;
+    mountain.center = W/2;
+    mountain.left = mountain.center - mountain.baseHalf;
+    mountain.right = mountain.center + mountain.baseHalf;
+    if (!gameStarted) resetPlayers();
+}
+window.addEventListener('resize', resize);
+
+let groundY;
+let gameStarted = false;
+
+const mountain = {
+    baseHalf: Math.max(120, Math.min(300, Math.floor(window.innerWidth * 0.18))),
+    height: 160,
+    center: window.innerWidth/2,
+};
+
+function getTerrainHeight(x){
+    if (x < mountain.left || x > mountain.right) return groundY;
+    const dx = Math.abs(x - mountain.center);
+    const slope = mountain.height / mountain.baseHalf;
+    return groundY - (mountain.height - slope * dx);
+}
+
+const players = [
+    { x:80, facing:1, angleRel:40, width:30, height:12, score:0 },
+    { x:window.innerWidth - 80, facing:-1, angleRel:40, width:30, height:12, score:0 },
+];
+
+function resetPlayers(){
+    players[0].x = Math.min(120, W*0.15);
+    players[0].angleRel = 40;
+    players[1].x = W - Math.min(120, W*0.15);
+    players[1].angleRel = 40;
+    players[0].score = players[0].score || 0;
+    players[1].score = players[1].score || 0;
+    gameStarted = true;
+}
+
+resize();
+
+let active = 0; // 0 izquierda, 1 derecha
+let projectile = null;
+let isCharging = false;
+let power = 0;
+const POWER_MAX = 30;
+const POWER_RATE = 0.25;
+const GRAVITY = 0.25;
+
+const keys = { ArrowLeft:false, ArrowRight:false, ArrowUp:false, ArrowDown:false, Space:false };
+
+window.addEventListener('keydown', (e)=>{
+    if (e.code === 'ArrowLeft'|| e.code === 'ArrowRight' || e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'Space') {
+        e.preventDefault();
+    }
+    if (e.code in keys) {
+        if (keys[e.code]) return;
+        keys[e.code] = true;
+        if (e.code === 'Space') startCharging();
+    }
+});
+
+window.addEventListener('keyup', (e)=>{
+    if (e.code in keys) {
+        keys[e.code] = false;
+        if (e.code === 'Space') releaseFire();
+    }
+});
+
+function startCharging(){
+    if (projectile) return;
+    if (isCharging) return;
+    isCharging = true;
+    power = 5;
+}
+
+function releaseFire(){
+    if (!isCharging) return;
+    fire(power);
+    isCharging = false;
+    power = 0;
+}
+
+function fire(pwr){
+    const p = players[active];
+    const angleRad = (p.facing === 1) ? p.angleRel * Math.PI/180 : Math.PI - p.angleRel * Math.PI/180;
+    const turretBase = getTankTurretBase(p);
+    const muzzleX = turretBase.x + Math.cos(angleRad) * 20;
+    const muzzleY = turretBase.y - Math.sin(angleRad) * 20;
+    projectile = {
+        x: muzzleX,
+        y: muzzleY,
+        vx: Math.cos(angleRad) * pwr,
+        vy: -Math.sin(angleRad) * pwr,
+        r: 4,
+        trail: []
+    };
+}
+
+function getTankTurretBase(t){
+    const tx = t.x;
+    const ty = getTerrainHeight(tx);
+    return { x: tx, y: ty - t.height - 2 };
+}
+
+function update(){
+    const p = players[active];
+    if (!projectile && !isCharging){
+        if (keys.ArrowLeft) moveTank(active, -1);
+        else if (keys.ArrowRight) moveTank(active, 1);
+    }
+    if (!projectile){
+        if (keys.ArrowUp) adjustAngle(active, 0.7);
+        if (keys.ArrowDown) adjustAngle(active, -0.7);
+    }
+    if (isCharging){
+        power += POWER_RATE;
+        if (power >= POWER_MAX){
+            power = POWER_MAX;
+            isCharging = false;
+            fire(power);
+            power = 0;
+        }
+    }
+    if (projectile){
+        projectile.trail.push({x:projectile.x, y:projectile.y});
+        projectile.vy += GRAVITY;
+        projectile.x += projectile.vx;
+        projectile.y += projectile.vy;
+        if (projectile.x < 0 || projectile.x > W || projectile.y > H + 200){
+            projectile = null;
+            nextTurn();
+        } else {
+            const terrainY = getTerrainHeight(projectile.x);
+            if (projectile.y >= terrainY - projectile.r){
+                const enemy = players[1 - active];
+                const dx = projectile.x - enemy.x;
+                const dy = projectile.y - (getTerrainHeight(enemy.x) - enemy.height/2);
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                explosionAt(projectile.x, projectile.y, dist <= 22);
+                projectile = null;
+                if (dist <= 22){
+                    players[active].score++;
+                    setTimeout(resetRound, 800);
+                } else {
+                    nextTurn();
+                }
+            } else {
+                const enemy = players[1 - active];
+                const ex = enemy.x;
+                const ey = getTerrainHeight(ex) - enemy.height/2;
+                const dx = projectile.x - ex;
+                const dy = projectile.y - ey;
+                if (Math.sqrt(dx*dx + dy*dy) <= 22){
+                    explosionAt(projectile.x, projectile.y, true);
+                    players[active].score++;
+                    projectile = null;
+                    setTimeout(resetRound, 800);
+                }
+            }
+        }
+    }
+}
+
+function moveTank(index, dir){
+    const t = players[index];
+    const speed = 1.6;
+    const newX = t.x + dir * speed;
+    const leftLimit = 20;
+    const rightLimit = W - 20;
+    const buffer = 18;
+    if (newX < leftLimit || newX > rightLimit) return;
+    if (index === 0){
+        if (newX + t.width/2 >= mountain.left - buffer) return;
+        if (newX + t.width/2 >= players[1].x - 40) return;
+    } else {
+        if (newX - t.width/2 <= mountain.right + buffer) return;
+        if (newX - t.width/2 <= players[0].x + 40) return;
+    }
+    t.x = newX;
+}
+
+function adjustAngle(index, delta){
+    const t = players[index];
+    t.angleRel = Math.max(5, Math.min(85, t.angleRel + delta));
+}
+
+let explosions = [];
+function explosionAt(x,y,hit){
+    explosions.push({x,y,t:0,hit});
+}
+
+function draw(){
+    ctx.fillStyle = 'black';
+    ctx.fillRect(0,0,W,H);
+    ctx.strokeStyle = 'white';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, groundY);
+    ctx.lineTo(mountain.left, groundY);
+    ctx.lineTo(mountain.center, groundY - mountain.height);
+    ctx.lineTo(mountain.right, groundY);
+    ctx.lineTo(W, groundY);
+    ctx.stroke();
+
+    for (let i=0;i<2;i++) drawTank(players[i], i === active);
+
+    if (projectile){
+        ctx.strokeStyle = 'white';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let i=0;i<projectile.trail.length;i++){
+            const p = projectile.trail[i];
+            if (i===0) ctx.moveTo(p.x, p.y);
+            else ctx.lineTo(p.x, p.y);
+        }
+        ctx.stroke();
+        ctx.fillStyle = 'white';
+        ctx.beginPath();
+        ctx.arc(projectile.x, projectile.y, projectile.r, 0, Math.PI*2);
+        ctx.fill();
+    }
+
+    for (let i=explosions.length-1;i>=0;i--){
+        const ex = explosions[i];
+        ex.t++;
+        ctx.strokeStyle = 'white';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        const r = 2 + ex.t*2;
+        ctx.arc(ex.x, ex.y, r, 0, Math.PI*2);
+        ctx.stroke();
+        if (ex.t > 18) explosions.splice(i,1);
+    }
+
+    ctx.fillStyle = 'white';
+    ctx.font = '16px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('Turno: Jugador ' + (active+1), 12, 22);
+    ctx.fillText('Ángulo: ' + Math.round(players[active].angleRel) + '°', 12, 42);
+    ctx.fillText('P1: ' + players[0].score + '    P2: ' + players[1].score, 12, 62);
+
+    if (isCharging){
+        const barW = 140;
+        const x = 12;
+        const y = H - 30;
+        ctx.strokeStyle = 'white';
+        ctx.strokeRect(x,y-12,barW,12);
+        ctx.fillStyle = 'white';
+        const w = Math.round((power/POWER_MAX) * (barW-2));
+        ctx.fillRect(x+1, y-11, w, 10);
+        ctx.fillStyle = 'white';
+        ctx.fillText('Cargando', x+barW+10, y-2);
+    }
+
+    ctx.font = '14px monospace';
+    ctx.fillText('Izq/Dcha mover  Arriba/Abajo ángulo  Mantén Espacio para cargar y soltar para disparar', 12, H - 12);
+}
+
+function drawTank(t, highlighted){
+    const tx = t.x;
+    const tyGround = getTerrainHeight(tx);
+    const baseY = tyGround;
+    const w = t.width;
+    const h = t.height;
+    ctx.strokeStyle = highlighted ? '#fff' : 'white';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(tx - w/2, baseY);
+    ctx.lineTo(tx - w/2, baseY - h);
+    ctx.lineTo(tx + w/2, baseY - h);
+    ctx.lineTo(tx + w/2, baseY);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(tx - w/2, baseY);
+    ctx.lineTo(tx + w/2, baseY);
+    ctx.stroke();
+    const angleRad = (t.facing === 1) ? t.angleRel * Math.PI/180 : Math.PI - t.angleRel * Math.PI/180;
+    const turretBaseX = tx;
+    const turretBaseY = baseY - h - 2;
+    const turretLen = 20;
+    const muzzleX = turretBaseX + Math.cos(angleRad) * turretLen;
+    const muzzleY = turretBaseY - Math.sin(angleRad) * turretLen;
+    ctx.beginPath();
+    ctx.moveTo(turretBaseX, turretBaseY);
+    ctx.lineTo(muzzleX, muzzleY);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(turretBaseX, turretBaseY, 2, 0, Math.PI*2);
+    ctx.fillStyle = 'white';
+    ctx.fill();
+}
+
+function nextTurn(){
+    active = 1 - active;
+    isCharging = false;
+    power = 0;
+}
+
+function resetRound(){
+    projectile = null;
+    explosions = [];
+    players[0].x = Math.min(120, W*0.15);
+    players[1].x = W - Math.min(120, W*0.15);
+    isCharging = false;
+    power = 0;
+    active = 1 - active;
+}
+
+function loop(){
+    update();
+    draw();
+    requestAnimationFrame(loop);
+}
+loop();
+
+</script>
+
+</body>
+</html>

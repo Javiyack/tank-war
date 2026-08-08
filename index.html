@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Retro Tank Artillery - 100% Fixed</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #000;
+            color: #fff;
+            font-family: monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+
+        canvas {
+            border: 2px solid #fff;
+            box-shadow: 0 0 20px rgba(255, 255, 255, 0.4);
+            background-color: #000;
+        }
+
+        #instructions {
+            margin-top: 15px;
+            text-align: center;
+            line-height: 1.5;
+            font-size: 14px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <canvas id="gameCanvas" width="800" height="500"></canvas>
+    <div id="instructions">
+        <strong>CONTROLES:</strong> <br>
+        Mover Tanque: ◄ / ► | Inclinar Cañón: ▲ / ▼ <br>
+        Disparar: Mantener [ESPACIO] (Carga Potencia) / Soltar para disparar <br>
+        <i>¡Los impactos destruyen la montaña y los tanques caen por la gravedad!</i>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        const WIDTH = canvas.width;
+        const HEIGHT = canvas.height;
+        const G = 0.15;
+
+        // Estructuras de efectos
+        let particles = [];
+        let trails = [];
+        let screenShake = { x: 0, y: 0, duration: 0, intensity: 0 };
+
+        let terrain = [];
+        let turn = 1;
+        let gameState = 'AIMING';
+        let winner = null;
+        const keys = {};
+
+        const tank1 = { x: 100, y: 0, angle: 45, width: 30, height: 15, barrelLen: 20 };
+        const tank2 = { x: 700, y: 0, angle: 135, width: 30, height: 15, barrelLen: 20 };
+        const projectile = { x: 0, y: 0, vx: 0, vy: 0, radius: 3 };
+
+        let currentPower = 0;
+        const MAX_POWER = 12;
+        const CHARGE_SPEED = 0.15;
+        const CRATER_RADIUS = 25;
+
+        function generateTerrain() {
+            terrain = [];
+            const peakX = WIDTH / 2;
+            for (let x = 0; x <= WIDTH; x++) {
+                const distFromPeak = x - peakX;
+                const baseHeight = HEIGHT - 40;
+                const mountainHeight = 240 * Math.exp(-Math.pow(distFromPeak / 150, 2));
+                terrain.push(baseHeight - mountainHeight);
+            }
+        }
+
+        function updateTankY(tank) {
+            const index = Math.floor(tank.x);
+            if (index >= 0 && index < terrain.length) {
+                tank.y = terrain[index];
+            }
+        }
+
+        function init() {
+            generateTerrain();
+            tank1.x = 100; tank2.x = 700;
+            tank1.angle = 45; tank2.angle = 135;
+            updateTankY(tank1); updateTankY(tank2);
+            turn = 1; gameState = 'AIMING'; currentPower = 0; winner = null;
+            particles = []; trails = [];
+        }
+
+        function createExplosion(x, y, count = 20) {
+            for (let i = 0; i < count; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 4 + 2;
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed,
+                    length: Math.random() * 8 + 4,
+                    life: 1.0,
+                    decay: Math.random() * 0.03 + 0.015
+                });
+            }
+        }
+
+        function triggerShake(intensity, duration) {
+            screenShake.intensity = intensity;
+            screenShake.duration = duration;
+        }
+
+        function destroyTerrain(impactX, impactY, radius) {
+            const startX = Math.max(0, Math.floor(impactX - radius));
+            const endX = Math.min(WIDTH - 1, Math.floor(impactX + radius));
+
+            for (let x = startX; x <= endX; x++) {
+                const distanceX = x - impactX;
+                const craterDepth = Math.sqrt(radius * radius - distanceX * distanceX);
+                const craterBottomY = impactY + craterDepth;
+
+                if (terrain[x] < craterBottomY) {
+                    terrain[x] = Math.max(terrain[x], craterBottomY);
+                    if (terrain[x] > HEIGHT) terrain[x] = HEIGHT;
+                }
+            }
+            updateTankY(tank1);
+            updateTankY(tank2);
+        }
+
+        window.addEventListener('keydown', (e) => {
+            keys[e.code] = true;
+            if (e.code === 'Space' && gameState === 'AIMING') {
+                gameState = 'CHARGING';
+                currentPower = 0;
+            }
+            if (e.code === 'KeyR' && gameState === 'GAME_OVER') init();
+        });
+
+        window.addEventListener('keyup', (e) => {
+            keys[e.code] = false;
+            if (e.code === 'Space' && gameState === 'CHARGING') fire();
+        });
+
+        function fire() {
+            gameState = 'FLIGHT';
+            const activeTank = turn === 1 ? tank1 : tank2;
+            const rad = (activeTank.angle * Math.PI) / 180;
+
+            const barrelX = activeTank.x + Math.cos(rad) * activeTank.barrelLen;
+            const barrelY = activeTank.y - activeTank.height / 2 - Math.sin(rad) * activeTank.barrelLen;
+
+            projectile.x = barrelX;
+            projectile.y = barrelY;
+            projectile.vx = Math.cos(rad) * currentPower;
+            projectile.vy = -Math.sin(rad) * currentPower;
+
+            trails = [];
+            createExplosion(barrelX, barrelY, 8);
+            triggerShake(2, 8);
+        }
+
+        function handleInput() {
+            if (gameState !== 'AIMING' && gameState !== 'CHARGING') return;
+            const activeTank = turn === 1 ? tank1 : tank2;
+            const limitLeft = turn === 1 ? 10 : WIDTH / 2 + 20;
+            const limitRight = turn === 1 ? WIDTH / 2 - 20 : WIDTH - 10;
+
+            if (keys['ArrowLeft']) { activeTank.x -= 1.5; if (activeTank.x < limitLeft) activeTank.x = limitLeft; updateTankY(activeTank); }
+            if (keys['ArrowRight']) { activeTank.x += 1.5; if (activeTank.x > limitRight) activeTank.x = limitRight; updateTankY(activeTank); }
+            if (keys['ArrowUp']) {
+                if (turn === 1) tank1.angle = Math.min(90, tank1.angle + 1);
+                else tank2.angle = Math.max(90, tank2.angle - 1);
+            }
+            if (keys['ArrowDown']) {
+                if (turn === 1) tank1.angle = Math.max(0, tank1.angle - 1);
+                else tank2.angle = Math.min(180, tank2.angle + 1);
+            }
+        }
+
+        function update() {
+            handleInput();
+
+            updateTankY(tank1);
+            updateTankY(tank2);
+
+            if (screenShake.duration > 0) {
+                screenShake.x = (Math.random() - 0.5) * screenShake.intensity;
+                screenShake.y = (Math.random() - 0.5) * screenShake.intensity;
+                screenShake.duration--;
+            } else {
+                screenShake.x = 0; screenShake.y = 0;
+            }
+
+            if (gameState === 'CHARGING') {
+                currentPower += CHARGE_SPEED;
+                if (currentPower >= MAX_POWER) {
+                    currentPower = MAX_POWER;
+                    fire();
+                }
+            }
+
+            if (gameState === 'FLIGHT') {
+                projectile.x += projectile.vx;
+                projectile.y += projectile.vy;
+                projectile.vy += G;
+
+                if (Math.random() > 0.3) {
+                    trails.push({ x: projectile.x, y: projectile.y, life: 1.0 });
+                }
+
+                const ix = Math.floor(projectile.x);
+
+                if (checkTankCollision(projectile, tank1)) {
+                    createExplosion(tank1.x, tank1.y - tank1.height / 2, 50);
+                    triggerShake(15, 40);
+                    winner = 'JUGADOR 2';
+                    gameState = 'GAME_OVER';
+                    return;
+                }
+                if (checkTankCollision(projectile, tank2)) {
+                    createExplosion(tank2.x, tank2.y - tank2.height / 2, 50);
+                    triggerShake(15, 40);
+                    winner = 'JUGADOR 1';
+                    gameState = 'GAME_OVER';
+                    return;
+                }
+
+                if (ix >= 0 && ix < WIDTH) {
+                    if (projectile.y >= terrain[ix]) {
+                        impact(projectile.x, projectile.y);
+                    }
+                } else if (projectile.y > HEIGHT || projectile.x < 0 || projectile.x > WIDTH) {
+                    gameState = 'AIMING';
+                    currentPower = 0;
+                    turn = turn === 1 ? 2 : 1;
+                }
+            }
+
+            trails.forEach(t => t.life -= 0.02);
+            trails = trails.filter(t => t.life > 0);
+
+            particles.forEach(p => {
+                p.x += p.vx; p.y += p.vy;
+                p.vy += G * 0.2;
+                p.life -= p.decay;
+            });
+            particles = particles.filter(p => p.life > 0);
+        }
+
+        function checkTankCollision(proj, tank) {
+            return (proj.x >= tank.x - tank.width / 2 && proj.x <= tank.x + tank.width / 2 &&
+                proj.y >= tank.y - tank.height && proj.y <= tank.y);
+        }
+
+        function impact(x, y) {
+            createExplosion(x, y, 25);
+            triggerShake(8, 18);
+            destroyTerrain(x, y, CRATER_RADIUS);
+            gameState = 'AIMING';
+            currentPower = 0;
+            turn = turn === 1 ? 2 : 1;
+        }
+
+        function draw() {
+            ctx.save();
+            ctx.translate(screenShake.x, screenShake.y);
+
+            ctx.fillStyle = '#000';
+            ctx.fillRect(-20, -20, WIDTH + 40, HEIGHT + 40);
+
+            // DIBUJO DEL TERRENO TOTALMENTE CORREGIDO (Usa index [0] para evitar fallos de canvas)
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(0, terrain[0]);
+            for (let x = 1; x < WIDTH; x++) {
+                ctx.lineTo(x, terrain[x]);
+            }
+            ctx.stroke();
+
+            ctx.fillStyle = '#fff';
+            trails.forEach(t => { if (Math.random() > 0.1) ctx.fillRect(t.x, t.y, 2, 2); });
+
+            ctx.strokeStyle = '#fff';
+            particles.forEach(p => {
+                ctx.lineWidth = p.life * 2;
+                ctx.beginPath();
+                ctx.moveTo(p.x, p.y);
+                ctx.lineTo(p.x - p.vx * 1.5, p.y - p.vy * 1.5);
+                ctx.stroke();
+            });
+
+            drawTank(tank1);
+            drawTank(tank2);
+
+            if (gameState === 'FLIGHT') {
+                ctx.fillStyle = '#fff';
+                ctx.beginPath();
+                ctx.arc(projectile.x, projectile.y, projectile.radius, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            ctx.restore();
+
+            ctx.fillStyle = '#fff';
+            ctx.font = '16px monospace';
+            ctx.fillText(`TURNO: JUGADOR ${turn}`, 20, 30);
+            ctx.fillText(`Ángulo P1: ${tank1.angle}°`, 20, 60);
+            ctx.fillText(`Ángulo P2: ${180 - tank2.angle}°`, WIDTH - 160, 60);
+
+            if (gameState === 'CHARGING') {
+                ctx.fillText("POTENCIA:", 20, 90);
+                ctx.strokeStyle = '#fff';
+                ctx.strokeRect(110, 77, 100, 15);
+                const barWidth = (currentPower / MAX_POWER) * 100;
+                ctx.fillRect(110, 77, barWidth, 15);
+            }
+
+            if (gameState === 'GAME_OVER') {
+                ctx.fillStyle = 'rgba(0,0,0,0.85)';
+                ctx.fillRect(0, 0, WIDTH, HEIGHT);
+                ctx.fillStyle = '#fff';
+                ctx.font = '30px monospace';
+                ctx.textAlign = 'center';
+                ctx.fillText(`¡GANADOR: ${winner}!`, WIDTH / 2, HEIGHT / 2 - 20);
+                ctx.font = '18px monospace';
+                ctx.fillText('Presiona [ R ] para reiniciar', WIDTH / 2, HEIGHT / 2 + 30);
+                ctx.textAlign = 'left';
+            }
+        }
+        function drawTank(tank) {
+            ctx.save();
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2;
+            ctx.translate(tank.x, tank.y);
+            ctx.beginPath();
+            ctx.moveTo(-tank.width / 2, 0);
+            ctx.lineTo(-tank.width / 2, -tank.height);
+            ctx.lineTo(tank.width / 2, -tank.height);
+            ctx.lineTo(tank.width / 2, 0);
+            ctx.closePath();
+            ctx.stroke();
+            ctx.restore();
+            ctx.save();
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 3; ctx.translate(tank.x, tank.y - tank.height / 2); const rad = (tank.angle * Math.PI) / 180;
+            ctx.beginPath(); ctx.moveTo(0, 0);
+            ctx.lineTo(Math.cos(rad) * tank.barrelLen, -Math.sin(rad) * tank.barrelLen);
+            ctx.stroke();
+            ctx.restore();
+        }
+        function loop() {
+            update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+        init();
+        loop();
+    </script>
+</body>
+</html>

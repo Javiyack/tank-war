@@ -1,0 +1,20 @@
+{
+  "name": "tank-artillery-online",
+  "version": "1.0.0",
+  "description": "Retro Tank Artillery online por WebSocket, listo para Render",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
+}
